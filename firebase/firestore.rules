@@ -29,7 +29,7 @@ service cloud.firestore {
       'form_done','form_v','consent_at','created_at','rank_optin','rank_optin_at',
       'email','birthday','phone','allergy','allergy_text']; }
     function legacyKeys()   { return ['email','birthday','phone','allergy','allergy_text','notes']; }
-    function privSelfKeys() { return ['birthday','country','email','phone','phone_share','allergy','allergy_text','allergy_share','notes','emergency']; }
+    function orgaPrivKeys() { return ['fee_paid','fee_paid_at','debt_published']; }
 
     // ---------- Profile ----------
     match /users/{uid} {
@@ -49,8 +49,9 @@ service cloud.firestore {
     // Geschützte Daten inkl. Notfallkontakt: nur die Person selbst und die Orga
     match /private/{uid} {
       allow read: if isMe(uid) || isAdmin();
-      allow create: if isAdmin() || (isMe(uid) && newKeys().hasOnly(privSelfKeys()));
-      allow update: if isAdmin() || (isMe(uid) && changed().hasOnly(privSelfKeys()));
+      // Die Person darf alles bei sich eintragen – außer den Feldern, die nur die Orga setzt (Zahlung, Saldo)
+      allow create: if isAdmin() || (isMe(uid) && !newKeys().hasAny(orgaPrivKeys()));
+      allow update: if isAdmin() || (isMe(uid) && !changed().hasAny(orgaPrivKeys()));
       allow delete: if isMe(uid) || isAdmin();
     }
     match /pegel/{uid} {

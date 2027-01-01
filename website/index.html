@@ -505,6 +505,14 @@ async function copyTxt(t){ try { await navigator.clipboard.writeText(t); } catch
 const participants = () => approved().filter(p => !p.is_guest && stageOf(p) === 'in');      // fest dabei (bezahlt)
 const guests = () => approved().filter(p => p.is_guest);
 const guestRate = () => Number(setting('guest_rate')) || 0;
+// Gäste-Besuchszeiten: Anreise/Abreise (Datum), Nächte ergeben sich daraus
+const nightsBetween = (a, b) => a && b ? Math.max(0, Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 86400e3)) : null;
+const dShort = d => d ? new Date(d + 'T12:00').toLocaleDateString('de-DE', {weekday:'short', day:'numeric', month:'numeric'}) : '';
+const guestTimes = p => !p?.is_guest ? '' : (p.guest_arrival || p.guest_departure)
+  ? `${p.guest_arrival ? dShort(p.guest_arrival) : '?'} – ${p.guest_departure ? dShort(p.guest_departure) : '?'} · ${p.nights||0} ${p.nights==1?'Nacht':'Nächte'}`
+  : `${p.nights||0} ${p.nights==1?'Nacht':'Nächte'}`;
+const showGuestTimes = () => setting('show_guest_times') !== false;
+const guestsOn = day => guests().filter(p => p.guest_arrival && day >= p.guest_arrival && day <= (p.guest_departure || p.guest_arrival));
 const feeFor = p => p?.is_guest ? r2((Number(p.nights)||0) * guestRate()) : (Number(setting('fee_amount'))||0);
 const waitlist = () => S.profiles.filter(p => !p.is_guest && stageOf(p) === 'wait').sort((a,b) => (a.waitlist_pos ?? 1e9) - (b.waitlist_pos ?? 1e9) || (a.created_at||'').localeCompare(b.created_at||''));
 const _oldWaitlist = () => S.profiles.filter(p => !p.approved && !p.is_admin && p.waitlist_pos != null && !p.cancelled).sort((a,b) => a.waitlist_pos - b.waitlist_pos);
@@ -737,7 +745,6 @@ async function loadAll(){
 async function loadFin(){
   const [exp, pay] = await Promise.all([getAll('finExpenses'), getAll('finPayments')]);
   S.fin.exp = exp.sort((a,b)=>(b.date||'').localeCompare(a.date||'') || (b.created_at||'').localeCompare(a.created_at||''));
-  S.fin.shares = exp.flatMap(e => Object.entries(e.shares||{}).map(([user_id, amount]) => ({expense_id:e.id, user_id, amount})));
   // Gebühren gelöschter Nutzer automatisch entfernen
   const orphans = pay.filter(p => p.kind === 'fee' && !prof(p.user_id));
   if (orphans.length) {
@@ -1083,7 +1090,7 @@ function go(t){ if (S.tab==='gps' && t!=='gps') leaveGps(); S.tab=t; hideMore();
    Persönliche Infos
    ===================================================================== */
 function feeBanner(){
-  const q = privOf(S.me.id), fee = feeFor(S.me), what = S.me.is_guest ? `Gastgebühr (${S.me.nights||0} ${S.me.nights==1?'Nacht':'Nächte'})` : 'Teilnahmegebühr';
+  const q = privOf(S.me.id), fee = feeFor(S.me), what = S.me.is_guest ? `Gastgebühr (${guestTimes(S.me)})` : 'Teilnahmegebühr';
   let h = q.fee_paid
     ? `<div class="note ok">✅ Deine ${what}${fee?` von <b>${eur(fee)}</b>`:''} ist eingegangen. Danke!</div>`
     : `<div class="note warn">💶 Deine ${what}${fee?` von <b>${eur(fee)}</b>`:''} ist noch nicht als eingegangen markiert.</div>`;
@@ -1110,7 +1117,7 @@ function viewInfos(v){
   const phoneOf = p => A ? privOf(p.id).phone : p.phone_public;
   const ref = setting('trip_start') || null;
   const cols = [
-    {h:'Name', c:p => `${avatar(p.id)}${esc(nm(p.id))}${p.is_admin?' <span class="pill info">Orga</span>':''}${p.is_guest?` <span class="pill wait">Gast · ${p.nights||0} N.</span>`:''}`, f:'Summe'},
+    {h:'Name', c:p => `${avatar(p.id)}${esc(nm(p.id))}${p.is_admin?' <span class="pill info">Orga</span>':''}${p.is_guest?` <span class="pill wait">Gast · ${esc(guestTimes(p))}</span>`:''}`, f:'Summe'},
     A && {h:'Geburtsdatum', c:p => { const b = privOf(p.id).birthday; return b ? `${fmtDate(b)} <span class="muted small">(${ageAt(b, ref)})</span>${ageAt(b, ref) < MIN_AGE ? ` <span class="pill no">unter ${MIN_AGE}</span>` : ''}` : '<span class="neg">fehlt</span>'; }},
     A && {h:'Wohnsitzstaat', c:p => esc(privOf(p.id).country) || '<span class="neg">fehlt</span>'},
     A && {h:'E-Mail', c:p => esc(privOf(p.id).email)},
@@ -1146,7 +1153,7 @@ function viewRoster(v){
   v.innerHTML = feeBanner() + `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">👥 Teilnehmerliste</h2>
       <span class="muted small">${part.length} / ${capacity()} Teilnehmer${gs.length ? ` · ${gs.length} Gäste` : ''}</span></div>
     <div class="people">${part.map(card).join('')}</div>
-    ${gs.length ? `<h3>🧳 Gäste</h3><div class="people">${gs.map(card).join('')}</div>` : ''}
+    ${gs.length ? `<h3>🧳 Gäste</h3><div class="people">${gs.map(p => showGuestTimes() ? `<div class="person">${avatar(p.id)}<span>${esc(nm(p.id))}<br><span class="small muted">${esc(guestTimes(p))}</span></span></div>` : card(p)).join('')}</div>` : ''}
     ${isAdmin() ? `<p class="small muted" style="margin-bottom:0">Alle Angaben siehst du in der Admin-Leiste unter <a href="#" onclick="go('pinfo');return false">📋 Persönliche Infos</a>.</p>` : ''}</div>`;
 }
 
@@ -1211,10 +1218,26 @@ function readProfileForm(p){
   return { pub, priv };
 }
 async function saveProfile(uid, d){
-  const b = batch();
-  b.update(dref('users', uid), d.pub);
-  b.set(dref('private', uid), d.priv, {merge:true});
-  await b.commit();
+  // Geschützter und öffentlicher Teil getrennt – so scheitert nicht alles an einem einzelnen Feld
+  let priv = d.priv, dropped = false;
+  try { await fb.setDoc(dref('private', uid), priv, {merge:true}); }
+  catch(e){
+    if (!String(e?.code || '').includes('permission-denied')) throw e;
+    // Fallback für ältere Firestore-Regeln, die Notfallkontakt/Notizen noch nicht kennen
+    const { emergency, notes, ...core } = priv;
+    try { await fb.setDoc(dref('private', uid), core, {merge:true}); priv = core; dropped = true; }
+    catch(e2){ console.error(e, e2); throw new Error('Speichern nicht möglich (geschützte Angaben). Bitte gib der Orga Bescheid – sie kann deine Infos auch für dich eintragen.'); }
+  }
+  try { await fb.updateDoc(dref('users', uid), d.pub); }
+  catch(e){
+    if (!String(e?.code || '').includes('permission-denied')) throw e;
+    // zweiter Versuch ohne Altfeld-Löschungen
+    const pub = Object.fromEntries(Object.entries(d.pub).filter(([k]) => !LEGACY_PRIV.includes(k)));
+    try { await fb.updateDoc(dref('users', uid), pub); }
+    catch(e2){ console.error(e, e2); throw new Error('Speichern nicht möglich (Name/Profil). Bitte gib der Orga Bescheid – sie kann deine Infos auch für dich eintragen.'); }
+  }
+  if (dropped) toast('Gespeichert – Notfallkontakt und Notizen konnten noch nicht übernommen werden. Bitte gib sie der Orga.', true);
+  d.priv = priv;
   if (uid === S.uid) S.priv = {...(S.priv||{}), ...d.priv};
   if (isAdmin()) { S.privs[uid] = {...(S.privs[uid]||{}), ...d.priv}; updateAllergyList(); }
 }
@@ -1691,11 +1714,31 @@ async function saveKorn(){ await run(fb.setDoc(dref('korn', S.me.id), {drinks_l:
 /* =====================================================================
    Finanzen (nur Admin) – Kasse wie Splitwise
    ===================================================================== */
+// Gruppenkasse: Anteile werden nicht fest gespeichert, sondern immer auf die AKTUELLEN Teilnehmer verteilt –
+// Nachzügler und Nachrücker zahlen automatisch mit, wer rausfliegt, fällt automatisch raus.
+const GROUP_SPLITS = { group:'Gruppenkasse · alle Teilnehmer', all:'Gruppenkasse · alle inkl. Gäste' };
+const isGroupExp = e => !!GROUP_SPLITS[e?.split];
+const groupIds = split => (split === 'all' ? approved() : participants()).map(p => p.id).sort();
+function expShares(e){
+  if (isGroupExp(e)) { const ids = groupIds(e.split); return ids.length ? splitEqual(+e.amount, ids) : []; }
+  return Object.entries(e.shares || {}).map(([user_id, amount]) => ({user_id, amount:+amount}));
+}
+const allShares = () => S.fin.exp.flatMap(e => expShares(e).map(s => ({expense_id:e.id, ...s})));
+async function toGroupExp(id, split){
+  const e = S.fin.exp.find(x => x.id === id); if (!e) return;
+  if (!confirm(`„${e.title}“ auf die Gruppenkasse umstellen?\n\nDer Betrag wird dann immer auf ${split === 'all' ? 'alle Teilnehmer inkl. Gäste' : 'alle aktuellen Teilnehmer'} verteilt – auch auf später Hinzugekommene und Nachrücker.`)) return;
+  await run(fb.updateDoc(dref('finExpenses', id), {split, shares:fb.deleteField()})); finChanged('Auf Gruppenkasse umgestellt');
+}
+async function fixExpShares(id){
+  const e = S.fin.exp.find(x => x.id === id); if (!e) return;
+  if (!confirm(`Anteile von „${e.title}“ auf die jetzigen ${expShares(e).length} Personen festschreiben?\n\nDanach passt sich die Ausgabe nicht mehr automatisch an.`)) return;
+  await run(fb.updateDoc(dref('finExpenses', id), {split:fb.deleteField(), shares:Object.fromEntries(expShares(e).map(s => [s.user_id, s.amount]))})); finChanged('Anteile festgeschrieben');
+}
 function balances(){
   const b = {}; S.profiles.forEach(p => b[p.id] = {paid:0, advanced:0, share:0, payout:0});
   S.fin.pay.forEach(p => { if(!b[p.user_id]) return; if(p.kind==='payout' || p.kind==='reimb') b[p.user_id].payout += +p.amount; else b[p.user_id].paid += +p.amount; });
   S.fin.exp.forEach(e => { if(e.paid_by && b[e.paid_by]) b[e.paid_by].advanced += +e.amount; });
-  S.fin.shares.forEach(s => { if(b[s.user_id]) b[s.user_id].share += +s.amount; });
+  allShares().forEach(s => { if(b[s.user_id]) b[s.user_id].share += +s.amount; });
   Object.values(b).forEach(x => x.saldo = r2(x.paid + x.advanced - x.share - x.payout));
   return b;
 }
@@ -1721,7 +1764,7 @@ function viewFin(v){
   const reimbOf = id => S.fin.pay.find(p => p.kind==='reimb' && p.expense_id===id);
   const owed = list.reduce((a,p)=>a+Math.max(0,-b[p.id].saldo),0), toPay = list.reduce((a,p)=>a+Math.max(0,b[p.id].saldo),0);
   const pub = setting('debts_published') === true;
-  const sharesOf = id => S.fin.shares.filter(s=>s.expense_id===id);
+  const sharesOf = e => expShares(e);
 
   v.innerHTML = receiptReviewCard() + `<div class="card"><h2>💰 Kasse – Überblick</h2><p class="small muted" style="margin-top:-6px">Nur für Admins sichtbar.</p>
     <div class="stats"><div class="stat"><b class="${avail<0?'neg':''}">${eur(avail)}</b>Kassenstand<br><span class="small muted">nach allen Ausgaben</span></div>
@@ -1756,9 +1799,14 @@ function viewFin(v){
         <div><label class="f">Bezahlt von</label><select id="exP"><option value="">Kasse</option>${list.map(p=>`<option value="${p.id}">${esc(nm(p.id))} (ausgelegt)</option>`).join('')}</select></div>
         <div><label class="f">Datum</label><input type="date" id="exD" value="${today()}"></div></div>
       <label class="f">Aufteilung</label>
-      <div class="row"><label class="check" style="margin:0"><input type="radio" name="exM" value="eq" checked onchange="exMode()"> Gleichmäßig</label>
+      <div class="row"><label class="check" style="margin:0"><input type="radio" name="exM" value="grp" checked onchange="exMode()"> 👥 Gruppenkasse</label>
+        <label class="check" style="margin:0"><input type="radio" name="exM" value="eq" onchange="exMode()"> Gleichmäßig auf Ausgewählte</label>
         <label class="check" style="margin:0"><input type="radio" name="exM" value="ind" onchange="exMode()"> Individuelle Beträge</label></div>
-      <div id="exEq"><div class="row" style="margin:6px 0"><button class="btn sm sec" onclick="exAll(true)">Alle</button><button class="btn sm sec" onclick="exAll(false)">Keine</button>
+      <div id="exGrp"><div class="row" style="margin:6px 0"><select id="exGS" onchange="exInfo()" style="max-width:340px">
+          <option value="group">alle Teilnehmer (ohne Gäste)</option><option value="all">alle Teilnehmer inkl. Gäste</option></select>
+        <span class="small muted" id="exGrpInfo"></span></div>
+        <p class="small muted" style="margin:0">Passt sich automatisch an: Wer später dazukommt oder nachrückt, zahlt mit – wer rausfliegt, fällt raus.</p></div>
+      <div id="exEq" class="hidden"><div class="row" style="margin:6px 0"><button class="btn sm sec" onclick="exAll(true)">Alle</button><button class="btn sm sec" onclick="exAll(false)">Keine</button>
         <span class="small muted" id="exEqInfo"></span></div>
         <div class="checks">${list.map(p=>`<label class="check"><input type="checkbox" class="exU" value="${p.id}" checked onchange="exInfo()"> ${esc(nm(p.id))}</label>`).join('')}</div></div>
       <div id="exInd" class="hidden">
@@ -1792,17 +1840,19 @@ function viewFin(v){
         <div class="who">${fmtDate(p.date)}${p.note?' · '+esc(p.note):''}</div></div>
         <div class="row"><b>${eur(p.amount)}</b><button class="xbtn" title="Buchung löschen" onclick="${p.kind==='fee' ? `delFee('${p.user_id}')` : `delPayment('${p.id}')`}">×</button></div></div>`).join('')||'<p class="muted">Noch keine Buchungen.</p>'}</div>
 
-    <div class="card"><h2>🧾 Ausgaben</h2>${S.fin.exp.map(e => { const sh = sharesOf(e.id); return `<details class="exp"><summary>
-      <span><b>${esc(e.title)}</b><br><span class="small muted">${fmtDate(e.date)} · ${e.paid_by?'ausgelegt von '+esc(nm(e.paid_by))+(reimbOf(e.id)?' · <span class="pos">erstattet ✓</span>':' · <span class="neg">noch nicht erstattet</span>'):'aus der Kasse'} · ${sh.length} Personen</span></span>
+    <div class="card"><h2>🧾 Ausgaben</h2>${S.fin.exp.map(e => { const sh = sharesOf(e); return `<details class="exp"><summary>
+      <span><b>${esc(e.title)}</b><br><span class="small muted">${fmtDate(e.date)} · ${e.paid_by?'ausgelegt von '+esc(nm(e.paid_by))+(reimbOf(e.id)?' · <span class="pos">erstattet ✓</span>':' · <span class="neg">noch nicht erstattet</span>'):'aus der Kasse'} · ${sh.length} Personen${isGroupExp(e) ? ` · <span class="pill info" title="verteilt sich automatisch auf die aktuellen Teilnehmer">👥 ${e.split === 'all' ? 'Gruppenkasse inkl. Gäste' : 'Gruppenkasse'}</span>` : ''}</span></span>
       <span class="row" style="gap:6px;flex-wrap:nowrap"><b>${eur(e.amount)}</b><button class="xbtn" title="Ausgabe löschen" onclick="event.preventDefault();event.stopPropagation();delExpense('${e.id}')">×</button></span></summary>
       <div class="tw" style="margin-top:6px"><table><tbody>${sh.map(s=>`<tr><td>${esc(nm(s.user_id))}</td><td class="right">${eur(s.amount)}</td></tr>`).join('')}</tbody></table></div>
       <div class="row" style="margin-top:6px">${e.paid_by && !reimbOf(e.id) ? `<button class="btn sm good" onclick="reimburse('${e.id}')">💶 ${esc(nm(e.paid_by).split(' ')[0])} aus der Kasse erstattet</button>` : ''}
       ${e.receipt_id?`<button class="btn sm sec" onclick="showReceiptImage('${e.receipt_id}')">🧾 Beleg ansehen</button>`:''}
+      ${isGroupExp(e) ? `<button class="btn sm sec" onclick="fixExpShares('${e.id}')" title="Anteile auf die jetzigen Personen einfrieren">📌 Anteile festschreiben</button>`
+        : `<button class="btn sm sec" onclick="toGroupExp('${e.id}','group')" title="Betrag immer auf alle aktuellen Teilnehmer verteilen">👥 → Gruppenkasse</button>`}
       <button class="btn sm bad" onclick="delExpense('${e.id}')">Ausgabe löschen</button></div></details>`; }).join('')||'<p class="muted">Noch keine Ausgaben.</p>'}</div>`;
   exInfo();
 }
-function exMode(){ const ind = document.querySelector('input[name=exM]:checked').value==='ind';
-  $('exEq').classList.toggle('hidden', ind); $('exInd').classList.toggle('hidden', !ind); exInfo(); }
+function exMode(){ const m = document.querySelector('input[name=exM]:checked').value;
+  $('exGrp').classList.toggle('hidden', m !== 'grp'); $('exEq').classList.toggle('hidden', m !== 'eq'); $('exInd').classList.toggle('hidden', m !== 'ind'); exInfo(); }
 function exAll(v){ document.querySelectorAll('.exU').forEach(c=>c.checked=v); exInfo(); }
 function exIndAll(v){ document.querySelectorAll('.exIC').forEach(c=>c.checked=v); exInfo(); }
 function exSplit(how){
@@ -1826,13 +1876,19 @@ function exSplit(how){
 function exInfo(){
   const a = pnum($('exA')?.value), n = document.querySelectorAll('.exU:checked').length;
   if ($('exEqInfo')) $('exEqInfo').textContent = n ? `${n} Personen · je ${eur(a/n)}` : 'niemand ausgewählt';
+  if ($('exGrpInfo')) { const g = groupIds($('exGS').value).length; $('exGrpInfo').textContent = g ? `zurzeit ${g} Personen · je ${eur(a/g)}` : 'noch niemand dabei'; }
   const s = [...document.querySelectorAll('.exI')].reduce((x,i)=>x+pnum(i.value),0);
   if ($('exIndInfo')) $('exIndInfo').innerHTML = `Summe Anteile: <b>${eur(s)}</b>${a?` von ${eur(a)}${Math.abs(s-a)>0.005?' <span class="neg">– stimmt nicht überein</span>':' ✓'}`:' (wird als Betrag übernommen)'}`;
 }
 async function saveExpense(){
   const title = $('exT').value.trim(); let amount = r2(pnum($('exA').value));
-  const ind = document.querySelector('input[name=exM]:checked').value==='ind';
+  const mode = document.querySelector('input[name=exM]:checked').value, ind = mode === 'ind';
   let shares = [];
+  if (mode === 'grp') {
+    if (!title || !amount) return toast('Bitte Zweck und Betrag angeben', true);
+    await insertExpense({title, amount, paid_by:$('exP').value||null, date:$('exD').value||today(), split:$('exGS').value}, []);
+    return finChanged('Ausgabe gespeichert (Gruppenkasse)');
+  }
   if (ind) {
     shares = [...document.querySelectorAll('.exI')].map(i=>({user_id:i.dataset.u, amount:r2(pnum(i.value))})).filter(s=>s.amount>0);
     const s = r2(shares.reduce((x,y)=>x+y.amount,0));
@@ -1938,18 +1994,17 @@ function acceptReceipt(id){
     <label class="f">Wofür?</label><input type="text" id="raT" value="${esc(day ? `Einkauf Kochgruppe ${day}` : 'Einkauf')}">
     <div class="checks"><div><label class="f">Betrag (€)</label><input type="number" id="raA" min="0" step="0.01" value="${r.amount}"></div>
       <div><label class="f">Bezahlt von</label><select id="raP"><option value="">Kasse</option>${approved().map(p => `<option value="${p.id}" ${p.id===r.paid_by?'selected':''}>${esc(nm(p.id))}</option>`).join('')}</select></div>
-      <div><label class="f">Aufteilen auf</label><select id="raS"><option value="all">alle (inkl. Gäste)</option><option value="part">nur Teilnehmer</option></select></div></div>
+      <div><label class="f">Aufteilen auf</label><select id="raS"><option value="all">👥 Gruppenkasse inkl. Gäste</option><option value="group">👥 Gruppenkasse ohne Gäste</option></select></div></div>
     <label class="check"><input type="checkbox" id="raR"> <span>Betrag habe ich direkt aus der Kasse erstattet</span></label>
     <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn sec" onclick="showReceiptImage('${id}')">🧾 Bild</button><button class="btn sec" id="raNo">Abbrechen</button><button class="btn good" id="raOk">Annehmen</button></div>`);
   $('raNo').onclick = () => m.remove();
   $('raOk').onclick = async () => {
     const amount = r2(pnum($('raA').value)), title = $('raT').value.trim() || 'Einkauf';
     if (!amount) return toast('Betrag fehlt', true);
-    const ids = ($('raS').value === 'part' ? participants() : approved()).map(p => p.id);
     try {
       const ref = fb.doc(col('finExpenses')), b = batch();
       b.set(ref, { title, amount, paid_by:$('raP').value || null, date:(r.created_at||nowIso()).slice(0,10), created_at:nowIso(), receipt_id:id,
-        shares:Object.fromEntries(splitEqual(amount, ids).map(s => [s.user_id, s.amount])) });
+        split:$('raS').value });
       b.update(dref('receipts', id), { status:'akzeptiert', expense_id:ref.id, amount, decided_at:nowIso(), decided_by:S.uid });
       if ($('raR').checked && $('raP').value) b.set(fb.doc(col('finPayments')), {user_id:$('raP').value, kind:'reimb', amount, expense_id:ref.id, note:'Erstattung: ' + title, date:today()});
       await b.commit(); m.remove(); finChanged('Beleg übernommen');
@@ -1962,8 +2017,9 @@ async function rejectReceipt(id){
   await run(fb.updateDoc(dref('receipts', id), { status:'abgelehnt', reason: reason.trim() || null, decided_at:nowIso(), decided_by:S.uid }), 'Abgelehnt'); refresh(); }
 
 async function insertExpense(exp, shares){
-  await run(fb.addDoc(col('finExpenses'), {...exp, date:exp.date||today(), created_at:nowIso(),
-    shares:Object.fromEntries(shares.map(s=>[s.user_id, s.amount]))}));
+  const d = {...exp, date:exp.date||today(), created_at:nowIso()};
+  if (!isGroupExp(exp)) { delete d.split; d.shares = Object.fromEntries(shares.map(s=>[s.user_id, s.amount])); }
+  await run(fb.addDoc(col('finExpenses'), d));
 }
 async function delExpense(id){
   const e = S.fin.exp.find(x => x.id === id);
@@ -2102,8 +2158,10 @@ function drawUserList(){
     return `<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${g.t}</h3>
         <span class="row">${K && unwelcomed.length ? `<button class="btn sm good" onclick="welcomeBulk()" title="Eine Mail an alle, die ihre Bestätigung noch nicht bekommen haben">✉️ Bestätigung + Willkommen an ${unwelcomed.length}</button>` : ''}
         ${K && mails.length > 1 && g.k !== 'guest' ? `<button class="btn sm sec" onclick="copyTxt(${esc(JSON.stringify(mails.join(', ')))})" title="Für eine Sammelmail ins BCC-Feld">📋 ${mails.length} E-Mail-Adressen</button>` : ''}</span></div>
-      ${list.length ? `<div class="tw" style="margin-top:8px"><table><thead><tr>${g.wl?'<th>Nr.</th>':''}${g.guest?'<th>Nächte</th>':''}<th>Name</th><th>Nutzername</th><th>E-Mail</th>${g.cols.map(c => `<th>${c[0]}</th>`).join('')}<th>Registriert</th><th>Aktionen</th></tr></thead><tbody>
-      ${list.map(p => `<tr>${g.wl?`<td>${K ? `<input type="number" min="1" value="${p.waitlist_pos ?? ''}" style="width:68px" onchange="setWaitPos('${p.id}',this.value)">` : esc(p.waitlist_pos ?? '')}</td>`:''}${g.guest?`<td><input type="number" min="0" max="30" value="${p.nights||0}" style="width:68px" onchange="setNights('${p.id}',this.value)"></td>`:''}
+      ${list.length ? `<div class="tw" style="margin-top:8px"><table><thead><tr>${g.wl?'<th>Nr.</th>':''}${g.guest?'<th>Besuch</th>':''}<th>Name</th><th>Nutzername</th><th>E-Mail</th>${g.cols.map(c => `<th>${c[0]}</th>`).join('')}<th>Registriert</th><th>Aktionen</th></tr></thead><tbody>
+      ${list.map(p => `<tr>${g.wl?`<td>${K ? `<input type="number" min="1" value="${p.waitlist_pos ?? ''}" style="width:68px" onchange="setWaitPos('${p.id}',this.value)">` : esc(p.waitlist_pos ?? '')}</td>`:''}${g.guest?`<td style="white-space:nowrap"><input type="date" value="${esc(p.guest_arrival||'')}" title="Anreise" style="width:140px" onchange="setGuestDates('${p.id}','guest_arrival',this.value)"> –
+          <input type="date" value="${esc(p.guest_departure||'')}" title="Abreise" style="width:140px" onchange="setGuestDates('${p.id}','guest_departure',this.value)"><br>
+          ${p.guest_arrival && p.guest_departure ? `<span class="small muted">${p.nights||0} ${p.nights==1?'Nacht':'Nächte'}</span>` : `<input type="number" min="0" max="30" value="${p.nights||0}" style="width:60px" onchange="setNights('${p.id}',this.value)"> <span class="small muted">Nächte</span>`}</td>`:''}
         <td>${avatar(p.id)}${esc(nm(p.id))}${isTest(p) ? ' <span class="pill wait">🧪 Test</span>' : ''}${orgaPill(p)}${isMinor(p) ? ` <span class="pill no">unter ${MIN_AGE}</span>` : ''}</td><td>${esc(p.username)}</td><td class="small">${esc(em(p) || '–')}</td>
         ${g.cols.map(c => `<td>${c[1](p)}</td>`).join('')}<td>${fmtDate(p.created_at)}</td><td><div class="row">${g.act(p)}</div></td></tr>`).join('')}
       </tbody></table></div>` : `<p class="muted small" style="margin:8px 0 0">${q ? 'Keine Treffer.' : g.empty}</p>`}</div>`;
@@ -2441,20 +2499,22 @@ function newGuest(){
   const m = modal(`<h2 style="margin-top:0">🧳 Gast anlegen</h2>
     <p class="small muted" style="margin-top:-6px">Der Gast bekommt ein eigenes Konto mit Biercounter. Gib ihm danach Nutzername und Passwort. Beim ersten Login füllt er die Angaben für die Gästetaxe aus und bestätigt die Datenschutzerklärung.</p>
     <div class="checks"><div><label class="f">Vorname *</label><input type="text" id="gF"></div><div><label class="f">Nachname *</label><input type="text" id="gL"></div>
-      <div><label class="f">Anzahl Nächte *</label><input type="number" id="gN" min="1" max="30" value="1"></div>
-      <div><label class="f">Anreise</label><input type="date" id="gA" value="${esc(setting('trip_start')||'')}"></div>
+      <div><label class="f">Anreise *</label><input type="date" id="gA" value="${esc(setting('trip_start')||'')}"></div>
+      <div><label class="f">Abreise *</label><input type="date" id="gD" value=""></div>
       <div><label class="f">Nutzername *</label><input type="text" id="gU" pattern="[A-Za-z0-9._\\-]{2,30}"></div>
       <div><label class="f">Passwort *</label><input type="text" id="gP" value="${randomPw()}"></div></div>
     <p class="small">Gastgebühr: <b id="gFee"></b> <span class="muted">(${eur(guestRate())} pro Nacht – ändern unter Finanzen)</span></p>
     <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn sec" id="gNo">Abbrechen</button><button class="btn" id="gOk">Gast anlegen</button></div>`);
-  const fee = () => { $('gFee').textContent = eur((parseInt($('gN').value)||0) * guestRate()); };
+  const gn = () => nightsBetween($('gA').value, $('gD').value) || 0;
+  const fee = () => { $('gFee').textContent = `${gn()} ${gn()===1?'Nacht':'Nächte'} · ${eur(gn() * guestRate())}`; };
   $('gF').oninput = () => { if (!$('gU').dataset.touched) $('gU').value = 'gast.' + slug($('gF').value); };
   $('gU').oninput = () => { $('gU').dataset.touched = '1'; };
-  $('gN').oninput = fee; fee();
+  $('gA').oninput = $('gD').oninput = fee; fee();
   $('gNo').onclick = () => m.remove();
   $('gOk').onclick = async () => {
-    const first = $('gF').value.trim(), last = $('gL').value.trim(), nights = parseInt($('gN').value)||0, u = $('gU').value.trim(), pw = $('gP').value;
-    if (!first || !last || !nights) return toast('Bitte Name und Nächte angeben', true);
+    const first = $('gF').value.trim(), last = $('gL').value.trim(), nights = gn(), u = $('gU').value.trim(), pw = $('gP').value;
+    if (!first || !last) return toast('Bitte Vor- und Nachnamen angeben', true);
+    if (!$('gA').value || !$('gD').value || !nights) return toast('Bitte Anreise und Abreise angeben (mindestens 1 Nacht)', true);
     if (!/^[A-Za-z0-9._-]{2,30}$/.test(u)) return toast('Nutzername: 2–30 Zeichen, Buchstaben, Zahlen, . _ -', true);
     if (pw.length < 6) return toast('Passwort mindestens 6 Zeichen', true);
     if (S.profiles.some(p => p.username_lc === u.toLowerCase())) return toast('Nutzername ist schon vergeben', true);
@@ -2463,15 +2523,15 @@ function newGuest(){
       const uid = await fb.createAuthUser(loginEmail(u), pw);
       const full = `${first} ${last}`;
       await fb.setDoc(dref('users', uid), { ...baseProfile(u, full), first_name:first, last_name:last, consent_at:null, form_done:false,
-        approved:true, is_guest:true, nights, guest_arrival: $('gA').value || null, created_by:S.me.id });
+        approved:true, is_guest:true, nights, guest_arrival: $('gA').value, guest_departure: $('gD').value, created_by:S.me.id });
       m.remove();
-      showGuestCredentials(full, u, pw, nights);
+      showGuestCredentials(full, u, pw, `${dShort($('gA').value)} – ${dShort($('gD').value)}, ${nights} ${nights===1?'Nacht':'Nächte'}`);
       refresh();
     } catch(e){ $('gOk').disabled = false; toast(errMsg(e), true); }
   };
 }
-function showGuestCredentials(name, u, pw, nights){
-  const text = `Hallo ${name.split(' ')[0]}, hier dein Zugang für die Malbun-Seite:\n${location.origin}${location.pathname}\nNutzername: ${u}\nPasswort: ${pw}\n(${nights} ${nights===1?'Nacht':'Nächte'})`;
+function showGuestCredentials(name, u, pw, stay){
+  const text = `Hallo ${name.split(' ')[0]}, hier dein Zugang für die Malbun-Seite:\n${location.origin}${location.pathname}\nNutzername: ${u}\nPasswort: ${pw}\nDein Besuch: ${stay}`;
   const m = modal(`<h2 style="margin-top:0">✅ Gast angelegt</h2><p>Gib diese Zugangsdaten an <b>${esc(name)}</b> weiter. Das Passwort wird nur jetzt angezeigt – der Gast kann es danach unter „Mein Profil“ ändern.</p>
     <textarea id="gCred" readonly style="min-height:120px">${esc(text)}</textarea>
     <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn sec" id="gCopy">📋 Kopieren</button><button class="btn" id="gDone">Fertig</button></div>`);
@@ -2485,6 +2545,15 @@ function guestCredentialsInfo(uid){
     <div class="row" style="justify-content:flex-end"><button class="btn" id="giOk">OK</button></div>`);
   $('giOk').onclick = () => m.remove();
 }
+async function setGuestDates(uid, key, val){
+  const p = prof(uid); if (!p) return;
+  const d = {...p, [key]: val || null};
+  if (d.guest_arrival && d.guest_departure && d.guest_departure < d.guest_arrival) { toast('Abreise liegt vor der Anreise', true); return refresh(); }
+  const upd = {[key]: val || null}, n = nightsBetween(d.guest_arrival, d.guest_departure);
+  if (n != null) upd.nights = n;
+  const b = batch(); b.update(dref('users', uid), upd);
+  if (n != null && privOf(uid).fee_paid) b.set(dref('finPayments', 'fee_'+uid), {amount: r2(n * guestRate())}, {merge:true});
+  await run(b.commit(), n != null ? `Besuch gespeichert · ${n} ${n===1?'Nacht':'Nächte'}` : 'Gespeichert'); refresh(); }
 async function setNights(uid, val){
   const n = Math.max(0, parseInt(val)||0), b = batch();
   b.update(dref('users', uid), {nights:n});
@@ -2988,6 +3057,7 @@ function dayCalendar(){
         <button class="btn sm sec" onclick="calShift(1)" aria-label="Folgetag">▶</button>
         ${isToday ? '' : '<button class="btn sm sec" onclick="S.calDay=null;refreshCal()">Heute</button>'}</div></div>
     <div class="calday">${d.toLocaleDateString('de-DE', {weekday:'long', day:'numeric', month:'long'})}${isToday ? ' · heute' : ''}</div>
+    ${(showGuestTimes() || isAdmin()) && guestsOn(day).length ? `<p class="small" style="margin:2px 0">🧳 Zu Besuch: ${guestsOn(day).map(p => `<b>${esc(nm(p.id))}</b>${p.guest_arrival === day ? ' (Anreise)' : p.guest_departure === day ? ' (Abreise)' : ''}`).join(', ')}</p>` : ''}
     <p class="small muted" style="margin:2px 0 8px">Geteilter Kalender für alle: tippe auf eine Uhrzeit oder „+ Eintrag“ – z. B. Ski-Treffpunkt, Saunagang, Spieleabend.</p>
     <button class="btn sm" onclick="editCal(null)">+ Eintrag</button>
     <div class="timeline" style="height:${(endH - startH) * PX}px">
@@ -3328,7 +3398,8 @@ function viewConfig(v){
     <div class="row" style="margin-top:8px"><button class="btn sm sec" onclick="cfgResetTabs()">Standard-Reihenfolge</button></div></div>
   <div class="card"><h2>📰 Allgemeine Infos</h2>
     <div class="row"><button class="btn sec" onclick="orderGeneral()">⇅ Reihenfolge & Bereiche</button></div>
-    ${sw('cfgCal', calVisible(), 'Tagesplan für Teilnehmer anzeigen')}</div>
+    ${sw('cfgCal', calVisible(), 'Tagesplan für Teilnehmer anzeigen')}
+    ${sw('cfgGuest', showGuestTimes(), 'Gäste-Besuchszeiten anzeigen', 'In der Teilnehmerliste und im Tagesplan („Zu Besuch“). Eintragen unter Nutzer → Gäste.')}</div>
   <div class="card"><h2>🍻 Getränke</h2>
     ${sw('cfgDay', showDayWinner(), 'Tagessieger anzeigen', 'Tagessieger-Karte, Tabelle „Tagessieger“ und „Platz heute“. Ausschalten, wenn es zu sehr zum Trinken animiert.')}
     <label class="f">Promille-Anzeige</label>
@@ -3371,7 +3442,7 @@ function viewConfig(v){
   if (K) loadBackups();
 }
 async function cfgSave(){
-  const d = {calendar_visible:$('cfgCal').checked, show_daywinner:$('cfgDay').checked, bac_view:$('cfgBac').value, group_link:$('cfgGroup').value.trim() || null};
+  const d = {calendar_visible:$('cfgCal').checked, show_guest_times:$('cfgGuest').checked, show_daywinner:$('cfgDay').checked, bac_view:$('cfgBac').value, group_link:$('cfgGroup').value.trim() || null};
   await run(fb.updateDoc(dref('settings','main'), d), 'Gespeichert'); Object.assign(S.settings, d);
 }
 async function cfgSaveTabs(order, hidden){
