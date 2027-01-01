@@ -1716,17 +1716,18 @@ async function saveKorn(){ await run(fb.setDoc(dref('korn', S.me.id), {drinks_l:
    ===================================================================== */
 // Gruppenkasse: Anteile werden nicht fest gespeichert, sondern immer auf die AKTUELLEN Teilnehmer verteilt –
 // Nachzügler und Nachrücker zahlen automatisch mit, wer rausfliegt, fällt automatisch raus.
-const GROUP_SPLITS = { group:'Gruppenkasse · alle Teilnehmer', all:'Gruppenkasse · alle inkl. Gäste' };
+// Gäste zahlen pauschal ihren Preis pro Nacht und tragen keine Gruppenkosten.
+const GROUP_SPLITS = { group:'Gruppenkasse', all:'Gruppenkasse' };   // 'all' = Altwert, wird wie 'group' behandelt
 const isGroupExp = e => !!GROUP_SPLITS[e?.split];
-const groupIds = split => (split === 'all' ? approved() : participants()).map(p => p.id).sort();
+const groupIds = () => participants().map(p => p.id).sort();
 function expShares(e){
-  if (isGroupExp(e)) { const ids = groupIds(e.split); return ids.length ? splitEqual(+e.amount, ids) : []; }
+  if (isGroupExp(e)) { const ids = groupIds(); return ids.length ? splitEqual(+e.amount, ids) : []; }
   return Object.entries(e.shares || {}).map(([user_id, amount]) => ({user_id, amount:+amount}));
 }
 const allShares = () => S.fin.exp.flatMap(e => expShares(e).map(s => ({expense_id:e.id, ...s})));
 async function toGroupExp(id, split){
   const e = S.fin.exp.find(x => x.id === id); if (!e) return;
-  if (!confirm(`„${e.title}“ auf die Gruppenkasse umstellen?\n\nDer Betrag wird dann immer auf ${split === 'all' ? 'alle Teilnehmer inkl. Gäste' : 'alle aktuellen Teilnehmer'} verteilt – auch auf später Hinzugekommene und Nachrücker.`)) return;
+  if (!confirm(`„${e.title}“ auf die Gruppenkasse umstellen?\n\nDer Betrag wird dann immer auf alle aktuellen Teilnehmer (ohne Gäste) verteilt – auch auf später Hinzugekommene und Nachrücker.`)) return;
   await run(fb.updateDoc(dref('finExpenses', id), {split, shares:fb.deleteField()})); finChanged('Auf Gruppenkasse umgestellt');
 }
 async function fixExpShares(id){
@@ -1802,13 +1803,11 @@ function viewFin(v){
       <div class="row"><label class="check" style="margin:0"><input type="radio" name="exM" value="grp" checked onchange="exMode()"> 👥 Gruppenkasse</label>
         <label class="check" style="margin:0"><input type="radio" name="exM" value="eq" onchange="exMode()"> Gleichmäßig auf Ausgewählte</label>
         <label class="check" style="margin:0"><input type="radio" name="exM" value="ind" onchange="exMode()"> Individuelle Beträge</label></div>
-      <div id="exGrp"><div class="row" style="margin:6px 0"><select id="exGS" onchange="exInfo()" style="max-width:340px">
-          <option value="group">alle Teilnehmer (ohne Gäste)</option><option value="all">alle Teilnehmer inkl. Gäste</option></select>
-        <span class="small muted" id="exGrpInfo"></span></div>
+      <div id="exGrp"><p class="small" style="margin:6px 0 2px">Auf alle Teilnehmer – <b>ohne Gäste</b> (die zahlen pauschal pro Nacht) · <span class="muted" id="exGrpInfo"></span></p>
         <p class="small muted" style="margin:0">Passt sich automatisch an: Wer später dazukommt oder nachrückt, zahlt mit – wer rausfliegt, fällt raus.</p></div>
       <div id="exEq" class="hidden"><div class="row" style="margin:6px 0"><button class="btn sm sec" onclick="exAll(true)">Alle</button><button class="btn sm sec" onclick="exAll(false)">Keine</button>
         <span class="small muted" id="exEqInfo"></span></div>
-        <div class="checks">${list.map(p=>`<label class="check"><input type="checkbox" class="exU" value="${p.id}" checked onchange="exInfo()"> ${esc(nm(p.id))}</label>`).join('')}</div></div>
+        <div class="checks">${list.map(p=>`<label class="check"><input type="checkbox" class="exU" value="${p.id}" ${p.is_guest ? '' : 'checked'} onchange="exInfo()"> ${esc(nm(p.id))}${p.is_guest ? ' <span class="small muted">(Gast)</span>' : ''}</label>`).join('')}</div></div>
       <div id="exInd" class="hidden">
         <div class="row" style="margin:6px 0"><button class="btn sm sec" onclick="exIndAll(true)">Alle</button><button class="btn sm sec" onclick="exIndAll(false)">Keine</button>
           <span class="small muted">Ausgewählte aufteilen:</span>
@@ -1841,7 +1840,7 @@ function viewFin(v){
         <div class="row"><b>${eur(p.amount)}</b><button class="xbtn" title="Buchung löschen" onclick="${p.kind==='fee' ? `delFee('${p.user_id}')` : `delPayment('${p.id}')`}">×</button></div></div>`).join('')||'<p class="muted">Noch keine Buchungen.</p>'}</div>
 
     <div class="card"><h2>🧾 Ausgaben</h2>${S.fin.exp.map(e => { const sh = sharesOf(e); return `<details class="exp"><summary>
-      <span><b>${esc(e.title)}</b><br><span class="small muted">${fmtDate(e.date)} · ${e.paid_by?'ausgelegt von '+esc(nm(e.paid_by))+(reimbOf(e.id)?' · <span class="pos">erstattet ✓</span>':' · <span class="neg">noch nicht erstattet</span>'):'aus der Kasse'} · ${sh.length} Personen${isGroupExp(e) ? ` · <span class="pill info" title="verteilt sich automatisch auf die aktuellen Teilnehmer">👥 ${e.split === 'all' ? 'Gruppenkasse inkl. Gäste' : 'Gruppenkasse'}</span>` : ''}</span></span>
+      <span><b>${esc(e.title)}</b><br><span class="small muted">${fmtDate(e.date)} · ${e.paid_by?'ausgelegt von '+esc(nm(e.paid_by))+(reimbOf(e.id)?' · <span class="pos">erstattet ✓</span>':' · <span class="neg">noch nicht erstattet</span>'):'aus der Kasse'} · ${sh.length} Personen${isGroupExp(e) ? ` · <span class="pill info" title="verteilt sich automatisch auf die aktuellen Teilnehmer">👥 Gruppenkasse</span>` : ''}</span></span>
       <span class="row" style="gap:6px;flex-wrap:nowrap"><b>${eur(e.amount)}</b><button class="xbtn" title="Ausgabe löschen" onclick="event.preventDefault();event.stopPropagation();delExpense('${e.id}')">×</button></span></summary>
       <div class="tw" style="margin-top:6px"><table><tbody>${sh.map(s=>`<tr><td>${esc(nm(s.user_id))}</td><td class="right">${eur(s.amount)}</td></tr>`).join('')}</tbody></table></div>
       <div class="row" style="margin-top:6px">${e.paid_by && !reimbOf(e.id) ? `<button class="btn sm good" onclick="reimburse('${e.id}')">💶 ${esc(nm(e.paid_by).split(' ')[0])} aus der Kasse erstattet</button>` : ''}
@@ -1876,7 +1875,7 @@ function exSplit(how){
 function exInfo(){
   const a = pnum($('exA')?.value), n = document.querySelectorAll('.exU:checked').length;
   if ($('exEqInfo')) $('exEqInfo').textContent = n ? `${n} Personen · je ${eur(a/n)}` : 'niemand ausgewählt';
-  if ($('exGrpInfo')) { const g = groupIds($('exGS').value).length; $('exGrpInfo').textContent = g ? `zurzeit ${g} Personen · je ${eur(a/g)}` : 'noch niemand dabei'; }
+  if ($('exGrpInfo')) { const g = groupIds().length; $('exGrpInfo').textContent = g ? `zurzeit ${g} Personen · je ${eur(a/g)}` : 'noch niemand dabei'; }
   const s = [...document.querySelectorAll('.exI')].reduce((x,i)=>x+pnum(i.value),0);
   if ($('exIndInfo')) $('exIndInfo').innerHTML = `Summe Anteile: <b>${eur(s)}</b>${a?` von ${eur(a)}${Math.abs(s-a)>0.005?' <span class="neg">– stimmt nicht überein</span>':' ✓'}`:' (wird als Betrag übernommen)'}`;
 }
@@ -1886,7 +1885,7 @@ async function saveExpense(){
   let shares = [];
   if (mode === 'grp') {
     if (!title || !amount) return toast('Bitte Zweck und Betrag angeben', true);
-    await insertExpense({title, amount, paid_by:$('exP').value||null, date:$('exD').value||today(), split:$('exGS').value}, []);
+    await insertExpense({title, amount, paid_by:$('exP').value||null, date:$('exD').value||today(), split:'group'}, []);
     return finChanged('Ausgabe gespeichert (Gruppenkasse)');
   }
   if (ind) {
@@ -1994,7 +1993,7 @@ function acceptReceipt(id){
     <label class="f">Wofür?</label><input type="text" id="raT" value="${esc(day ? `Einkauf Kochgruppe ${day}` : 'Einkauf')}">
     <div class="checks"><div><label class="f">Betrag (€)</label><input type="number" id="raA" min="0" step="0.01" value="${r.amount}"></div>
       <div><label class="f">Bezahlt von</label><select id="raP"><option value="">Kasse</option>${approved().map(p => `<option value="${p.id}" ${p.id===r.paid_by?'selected':''}>${esc(nm(p.id))}</option>`).join('')}</select></div>
-      <div><label class="f">Aufteilen auf</label><select id="raS"><option value="all">👥 Gruppenkasse inkl. Gäste</option><option value="group">👥 Gruppenkasse ohne Gäste</option></select></div></div>
+      <div><label class="f">Aufteilen auf</label><p class="small" style="margin:6px 0">👥 Gruppenkasse – alle Teilnehmer ohne Gäste</p></div></div>
     <label class="check"><input type="checkbox" id="raR"> <span>Betrag habe ich direkt aus der Kasse erstattet</span></label>
     <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn sec" onclick="showReceiptImage('${id}')">🧾 Bild</button><button class="btn sec" id="raNo">Abbrechen</button><button class="btn good" id="raOk">Annehmen</button></div>`);
   $('raNo').onclick = () => m.remove();
@@ -2004,7 +2003,7 @@ function acceptReceipt(id){
     try {
       const ref = fb.doc(col('finExpenses')), b = batch();
       b.set(ref, { title, amount, paid_by:$('raP').value || null, date:(r.created_at||nowIso()).slice(0,10), created_at:nowIso(), receipt_id:id,
-        split:$('raS').value });
+        split:'group' });
       b.update(dref('receipts', id), { status:'akzeptiert', expense_id:ref.id, amount, decided_at:nowIso(), decided_by:S.uid });
       if ($('raR').checked && $('raP').value) b.set(fb.doc(col('finPayments')), {user_id:$('raP').value, kind:'reimb', amount, expense_id:ref.id, note:'Erstattung: ' + title, date:today()});
       await b.commit(); m.remove(); finChanged('Beleg übernommen');
