@@ -1736,11 +1736,16 @@ async function fixExpShares(id){
   await run(fb.updateDoc(dref('finExpenses', id), {split:fb.deleteField(), shares:Object.fromEntries(expShares(e).map(s => [s.user_id, s.amount]))})); finChanged('Anteile festgeschrieben');
 }
 function balances(){
-  const b = {}; S.profiles.forEach(p => b[p.id] = {paid:0, advanced:0, share:0, payout:0});
-  S.fin.pay.forEach(p => { if(!b[p.user_id]) return; if(p.kind==='payout' || p.kind==='reimb') b[p.user_id].payout += +p.amount; else b[p.user_id].paid += +p.amount; });
+  const b = {}; S.profiles.forEach(p => b[p.id] = {paid:0, advanced:0, share:0, payout:0, guest:0});
+  // Gastgebühren sind Pauschalpreise: kein Guthaben für den Gast, sondern Einnahme der Gruppe –
+  // sie wird (wie die Gruppenkasse) immer auf die aktuellen Teilnehmer gutgeschrieben.
+  const isGuestFee = p => p.kind === 'fee' && prof(p.user_id)?.is_guest;
+  S.fin.pay.forEach(p => { if(!b[p.user_id] || isGuestFee(p)) return; if(p.kind==='payout' || p.kind==='reimb') b[p.user_id].payout += +p.amount; else b[p.user_id].paid += +p.amount; });
+  const gFees = r2(S.fin.pay.filter(isGuestFee).reduce((a,p) => a + +p.amount, 0)), ids = groupIds();
+  if (gFees && ids.length) splitEqual(gFees, ids).forEach(s => { if (b[s.user_id]) b[s.user_id].guest += s.amount; });
   S.fin.exp.forEach(e => { if(e.paid_by && b[e.paid_by]) b[e.paid_by].advanced += +e.amount; });
   allShares().forEach(s => { if(b[s.user_id]) b[s.user_id].share += +s.amount; });
-  Object.values(b).forEach(x => x.saldo = r2(x.paid + x.advanced - x.share - x.payout));
+  Object.values(b).forEach(x => x.saldo = r2(x.paid + x.advanced + x.guest - x.share - x.payout));
   return b;
 }
 async function publishDebts(on){
@@ -1777,12 +1782,12 @@ function viewFin(v){
     <div class="card"><h2>Wer schuldet wem?</h2>
       <label class="check" style="max-width:520px"><input type="checkbox" ${pub?'checked':''} onchange="togglePublish(this)">
         In „Persönliche Infos“ übertragen <span class="small muted">(jeder sieht nur seinen eigenen Saldo – sonst sieht niemand etwas)</span></label>
-      <div class="tw"><table><thead><tr><th>Name</th><th>Eingezahlt</th><th>Ausgelegt</th><th>Anteil Ausgaben</th><th>Ausgezahlt</th><th>Saldo</th><th></th></tr></thead><tbody>
-      ${list.map(p => { const x=b[p.id]; return `<tr><td>${esc(nm(p.id))}</td><td>${eur(x.paid)}</td><td>${eur(x.advanced)}</td><td>${eur(x.share)}</td><td>${eur(x.payout)}</td>
+      <div class="tw"><table><thead><tr><th>Name</th><th>Eingezahlt</th><th>Ausgelegt</th><th title="Gastgebühren, verteilt auf alle Teilnehmer">Anteil Gäste-Geld</th><th>Anteil Ausgaben</th><th>Ausgezahlt</th><th>Saldo</th><th></th></tr></thead><tbody>
+      ${list.map(p => { const x=b[p.id]; return `<tr><td>${esc(nm(p.id))}</td><td>${p.is_guest ? `<span class="muted small">${privOf(p.id).fee_paid ? eur(feeFor(p)) + ' pauschal' : 'Gastgebühr offen'}</span>${x.paid ? '<br>' + eur(x.paid) : ''}` : eur(x.paid)}</td><td>${eur(x.advanced)}</td><td>${p.is_guest ? '–' : eur(x.guest)}</td><td>${eur(x.share)}</td><td>${eur(x.payout)}</td>
         <td>${x.saldo < -0.005 ? `<span class="neg">schuldet ${eur(-x.saldo)}</span>` : x.saldo > 0.005 ? `<span class="pos">bekommt ${eur(x.saldo)}</span>` : '<span class="muted">ausgeglichen</span>'}</td>
         <td>${Math.abs(x.saldo)>0.005?`<button class="btn sm sec" onclick="settle('${p.id}',${x.saldo})">${x.saldo<0?'Zahlung erhalten':'Ausgezahlt'}</button>`:''}</td></tr>`; }).join('')}
       </tbody></table></div>
-      <p class="small muted">Saldo = Eingezahlt + Ausgelegt − Anteil − Ausgezahlt. Negativ heißt: die Person schuldet der Kasse (dir) Geld.</p></div>
+      <p class="small muted">Saldo = Eingezahlt + Ausgelegt + Anteil Gäste-Geld − Anteil Ausgaben − Ausgezahlt. Gastgebühren gehen in die Kasse und werden den Teilnehmern gutgeschrieben – Gäste bekommen davon nichts zurück. Negativ heißt: die Person schuldet der Kasse (dir) Geld.</p></div>
 
     <div class="card"><h2>✅ Teilnahmegebühr</h2>
       <div class="row"><label class="f" style="margin:0">Gebühr pro Teilnehmer</label><input type="number" min="0" step="0.01" id="feeAmt" value="${fee}" style="width:110px">
