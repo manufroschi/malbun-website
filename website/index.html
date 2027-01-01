@@ -14,8 +14,17 @@ if (window.androidBridge) document.write('<script src="https://cdn.jsdelivr.net/
 <meta name="apple-mobile-web-app-title" content="Malbun">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<!-- Verbindungen früh aufbauen, Firebase-Module schon mitladen -->
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://securetoken.googleapis.com" crossorigin>
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js">
+<!-- Formelsatz nur nebenbei laden – blockiert den Seitenstart nicht mehr -->
+<link rel="preload" as="style" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css" onload="this.rel='stylesheet'">
+<script async src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" onload="window.katexReady && window.katexReady()"></script>
 <style>
 :root{
   --sky1:#0b3d91;--sky2:#1e6fd9;--sky3:#7cc0ff;
@@ -376,7 +385,6 @@ const firebaseConfig = {
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
   reauthenticateWithCredential, EmailAuthProvider, updatePassword, deleteUser } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getMessaging, getToken, onMessage, isSupported as messagingSupported } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, query, where,
   writeBatch, onSnapshot, deleteField, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 const configured = !firebaseConfig.apiKey.startsWith('DEIN');
@@ -386,7 +394,9 @@ window.fb = configured ? { cfg:firebaseConfig, auth:getAuth(app), db:getFirestor
   collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, query, where, writeBatch, onSnapshot, deleteField, arrayUnion } : null;
 // Web-Push (Browser, iPhone als Home-Bildschirm-App ab iOS 16.4)
 if (window.fb) window.fb.webPush = async (vapidKey, reg) => {
-  if (!vapidKey || !(await messagingSupported())) return null;
+  if (!vapidKey) return null;
+  const { getMessaging, getToken, onMessage, isSupported } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js");
+  if (!(await isSupported())) return null;
   const m = getMessaging(app);
   onMessage(m, p => window.onPushMessage && window.onPushMessage(p));
   return getToken(m, { vapidKey, serviceWorkerRegistration: reg });
@@ -685,20 +695,34 @@ async function createProfile(uid, u, fullName, reg){
    Daten laden
    ===================================================================== */
 async function loadMe(){
-  const s = await fb.getDoc(dref('users', S.uid));
+  const opt = n => fb.getDoc(dref(n, S.uid)).then(d => d.exists() ? d.data() : null).catch(e => { console.error(e); return null; });
+  const [s, priv, pegel] = await Promise.all([fb.getDoc(dref('users', S.uid)), opt('private'), opt('pegel')]);
   S.me = s.exists() ? { id:s.id, ...s.data() } : null;
-  try { const pv = await fb.getDoc(dref('private', S.uid)); S.priv = pv.exists() ? pv.data() : null; }
-  catch(e){ console.error(e); S.priv = null; }
-  try { const pg = await fb.getDoc(dref('pegel', S.uid)); S.pegel = pg.exists() ? pg.data() : null; }
-  catch(e){ console.error(e); S.pegel = null; }
+  S.priv = priv; S.pegel = pegel;
   return S.me;
 }
-async function loadAll(){
+async function loadAll(opts = {}){
+  // Alles, was nicht voneinander abhängt, in EINER Runde parallel laden (früher ~10 Runden nacheinander)
+  const A = isAdmin(), safe = (pr, fb0) => pr.catch(e => { console.error(e); return fb0; });
+  const g = (n, id) => fb.getDoc(dref(n, id)).then(d => d.exists() ? d.data() : null).catch(() => null);
   try {
-    const [profiles, avatars, settings, cookDays, cookSignups, sober, ideas, cars, carP, bring, packing, beer, korn] = await Promise.all([
-      isAdmin() ? getAll('users') : getAll('users', fb.where('approved','==',true)),
+    const [profiles, avatars, settings, cookDays, cookSignups, sober, ideas, cars, carP, bring, packing, beer, korn,
+           bac, msgs, receipts, events, privacy, cal, posts, info, notes, adm, allergyInfo, privs] = await Promise.all([
+      A ? getAll('users') : getAll('users', fb.where('approved','==',true)),
       getAll('avatars'), fb.getDoc(dref('settings','main')), getAll('cookDays'), getAll('cookSignups'), getAll('sober'),
-      getAll('ideas'), getAll('cars'), getAll('carPassengers'), getAll('bring'), fb.getDoc(dref('packing', S.uid)), loadBeer(), getAll('korn')]);
+      getAll('ideas'), getAll('cars'), getAll('carPassengers'), getAll('bring'), fb.getDoc(dref('packing', S.uid)), loadBeer(), getAll('korn'),
+      (A || myOptin()) ? safe(getAll('bac'), []) : Promise.resolve([]),
+      safe(getAll('messages'), []),
+      safe(A ? getAll('receipts') : getAll('receipts', fb.where('user_id', '==', S.uid)), []),
+      safe(getAll('events'), []),
+      loadPrivacy(),
+      safe(getAll('calendar'), []),
+      safe(A ? getAll('posts') : getAll('posts', fb.where('published','==',true)), []),
+      safe(fb.getDoc(dref('info','main')).then(d => d.exists() ? d.data() : null), null),
+      A ? safe(getAll('orgaNotes'), []) : Promise.resolve([]),
+      A ? Promise.all([g('settings','pay'), g('settings','mail'), g('info','lottery'), safe(getAll('tickets'), []), safe(getAll('tasks'), []), safe(getAll('shopping'), [])]) : Promise.resolve(null),
+      A ? Promise.resolve(null) : g('info','allergies'),
+      A ? safe(getAll('private'), []) : Promise.resolve(null)]);
     const av = Object.fromEntries(avatars.map(a => [a.id, a.data]));
     S.profiles = profiles.map(p => ({...p, avatar_url: av[p.id] || null}));
     if (!S.profiles.some(p => p.id === S.uid)) S.profiles.push(S.me);
@@ -715,32 +739,24 @@ async function loadAll(){
     S.beer = beer.map(b => ({...BEER0, ...b, user_id:b.id}));
     S.korn = korn.map(k => ({drinks_l:0, brings_l:0, ...k, user_id:k.id}));
     S.me = prof(S.uid) || S.me;
-    if (isAdmin()) await adminMaintenance();
-    if (isAdmin()) await loadFin();
-  } catch(e){ toast(errMsg(e), true); console.error(e); }
-  try { S.bac = (isAdmin() || myOptin()) ? await getAll('bac') : []; } catch(e){ S.bac = []; }
-  try { S.msgs = await getAll('messages'); } catch(e){ S.msgs = []; }
-  try { S.receipts = isAdmin() ? await getAll('receipts') : await getAll('receipts', fb.where('user_id', '==', S.uid)); }
-  catch(e){ console.error(e); S.receipts = []; }
-  try {
-    S.events = (isAdmin() || setting('events_visible') === true) ? await getAll('events') : [];
-  } catch(e){ console.error(e); S.events = []; }
-  S.privacy = await loadPrivacy();
-  if (isAdmin()) {
-    const g = (n, id) => fb.getDoc(dref(n, id)).then(d => d.exists() ? d.data() : null).catch(() => null);
-    const [pay, mail, lot, tickets, tasks, shop] = await Promise.all([g('settings','pay'), g('settings','mail'), g('info','lottery'), getAll('tickets').catch(() => []),
-      getAll('tasks').catch(() => []), getAll('shopping').catch(() => [])]);
-    S.pay = pay || {}; S.mail = mail || {}; S.lottery = lot; S.tickets = tickets; S.tasks = tasks; S.shop = shop;
-  }
-  if (!isAdmin()) { try { const a = await fb.getDoc(dref('info','allergies')); S.allergyInfo = a.exists() ? a.data() : null; } catch(e){ S.allergyInfo = null; } }
-  try { S.cal = (isAdmin() || setting('calendar_visible') !== false) ? await getAll('calendar') : []; } catch(e){ S.cal = []; }
-  try {
-    const [posts, info, notes] = await Promise.all([
-      isAdmin() ? getAll('posts') : getAll('posts', fb.where('published','==',true)),
-      fb.getDoc(dref('info','main')), isAdmin() ? getAll('orgaNotes') : Promise.resolve([])]);
+    S.bac = bac; S.msgs = msgs; S.receipts = receipts;
+    S.events = (A || setting('events_visible') === true) ? events : [];
+    S.privacy = privacy;
+    S.cal = (A || setting('calendar_visible') !== false) ? cal : [];
     const newest = (a,b) => (b.created_at||'').localeCompare(a.created_at||'');
-    S.posts = posts.sort(newest); S.info = info.exists() ? info.data() : null; S.notes = notes.sort(newest);
-  } catch(e){ console.error(e); S.posts = []; S.notes = []; S.info = null; }
+    S.posts = posts.sort(newest); S.info = info; S.notes = notes.sort(newest);
+    if (A) { const [pay, mail, lot, tickets, tasks, shop] = adm;
+      S.pay = pay || {}; S.mail = mail || {}; S.lottery = lot; S.tickets = tickets; S.tasks = tasks; S.shop = shop; }
+    else S.allergyInfo = allergyInfo;
+    if (A) S.privs = Object.fromEntries(privs.map(d => { const {id, ...x} = d; return [id, x]; }));
+    if (A) {
+      await loadFin();
+      // Beim Start läuft die Admin-Wartung (Nachrücker, Aufräumen) im Hintergrund – die Seite ist sofort da
+      if (opts.bgMaint) { if (!S.maintRunning) { S.maintRunning = true;
+          adminMaintenance(true).then(() => { if (S.lastPromoted?.length) refresh(); }).catch(console.error).finally(() => { S.maintRunning = false; }); } }
+      else await adminMaintenance(true);
+    }
+  } catch(e){ toast(errMsg(e), true); console.error(e); }
 }
 async function loadFin(){
   const [exp, pay] = await Promise.all([getAll('finExpenses'), getAll('finPayments')]);
@@ -756,8 +772,8 @@ async function loadFin(){
 async function refresh(){ await loadAll(); render(); }
 
 /* Admin: Altdaten umziehen, Nachrückliste abarbeiten, alte Standorte löschen */
-async function adminMaintenance(){
-  try { S.privs = Object.fromEntries((await getAll('private')).map(d => { const {id, ...x} = d; return [id, x]; })); }
+async function adminMaintenance(havePrivs){
+  if (!havePrivs) try { S.privs = Object.fromEntries((await getAll('private')).map(d => { const {id, ...x} = d; return [id, x]; })); }
   catch(e){ console.error(e); S.privs = {}; }
   // 1. Persönliche Daten aus dem für alle lesbaren Profil in den geschützten Bereich verschieben
   const LEG = [...LEGACY_PRIV, ...LEGACY_FIN];
@@ -891,7 +907,7 @@ async function boot(){
   ['atabs','burger','newsFab'].forEach(id => $(id).classList.add('hidden'));
   if (!me.approved && !me.is_admin) return renderWaiting();
   if (needsForm(me)) return renderProfileForm(me, true);
-  await loadAll();
+  await loadAll({bgMaint:true});
   startDrinkLive();
   if (!calUnsub && (isAdmin() || calVisible())) calUnsub = fb.onSnapshot(col('calendar'), snap => { S.cal = docs(snap); if (S.tab === 'general') refreshCal(); }, () => {});
   if (!tickUnsub && isAdmin()) tickUnsub = fb.onSnapshot(col('tickets'), snap => { S.tickets = docs(snap); updateNewsBadge(); if (S.tab === 'news') render(); }, () => {});
@@ -4062,7 +4078,16 @@ async function doInstall(){ if (!installPrompt) return; installPrompt.prompt(); 
 /* ---------- Start ---------- */
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !isNativeApp()) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // Die Seite startet sofort aus dem Speicher; liegt online eine neuere Version, einmal Bescheid geben
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data !== 'malbun-update' || document.getElementById('updBar')) return;
+    const d = document.createElement('div'); d.id = 'updBar';
+    d.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;background:#0b3d91;color:#fff;padding:10px 14px;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;font-size:14px';
+    d.innerHTML = '✨ Neue Version verfügbar <button class="btn sm" style="background:#fff;color:#0b3d91" onclick="location.reload()">Neu laden</button>';
+    document.body.appendChild(d);
+  });
 }
+window.katexReady = () => { if (document.querySelector('.latex-out') && S.me && S.profiles.length && !$('tabs').classList.contains('hidden') && !document.querySelector('.modal-bg')) { try { render(); } catch(e){} } };
 window.startApp = function(){
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) $('slope').pauseAnimations();
   if (!window.fb) {
