@@ -1,0 +1,7 @@
+# Nie einchecken: Schlüssel und lokale Dateien
+*.json.key
+*service-account*.json
+*firebase-adminsdk*.json
+.env
+.DS_Store
+Thumbs.db

@@ -1,0 +1,219 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Hilfsfunktionen ----------
+    function signedIn()   { return request.auth != null; }
+    function uref(id)     { return /databases/$(database)/documents/users/$(id); }
+    function sref()       { return /databases/$(database)/documents/settings/main; }
+    function hasProfile() { return signedIn() && exists(uref(request.auth.uid)); }
+    function me()         { return get(uref(request.auth.uid)).data; }
+    function isAdmin()    { return hasProfile() && me().get('is_admin', false) == true; }
+    function isApproved() { return hasProfile() && (me().get('approved', false) == true || me().get('is_admin', false) == true); }
+    function isMe(id)     { return signedIn() && request.auth.uid == id; }
+    function ranks()      { return isApproved() && me().get('rank_optin', false) == true; }
+    function isKing()     { return isAdmin() && request.auth.token.email.split('@')[0] == 'manu'; }
+    function nowMs()      { return request.time.toMillis(); }
+    function kingUserKeys() { return ['stage','approved','is_admin','cancelled','waitlist_pos','draw_no','orga','offer_at','pay_until','pay_code','paid_at','promoted_at','out_at','mailed']; }
+    function regStageOk(st) {
+      return (st == 'pool' && (get(sref()).data.get('reg_close_ms', 0) == 0 || nowMs() < get(sref()).data.get('reg_close_ms', 0)))
+          || (st == 'wait' && get(sref()).data.get('reopen_ms', 0) > 0 && nowMs() >= get(sref()).data.get('reopen_ms', 0));
+    }
+    function mode()       { return get(sref()).data.beer_mode; }
+    function changed()    { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function newKeys()    { return request.resource.data.keys(); }
+    function nonNeg(d)    { return d.order_beer_l >= 0 && d.order_weizen >= 0 && d.order_radler >= 0
+                                && d.drunk_beer >= 0 && d.drunk_weizen >= 0 && d.drunk_radler >= 0 && d.get('puke', 0) >= 0; }
+    function userSelfKeys() { return ['username','username_lc','full_name','first_name','last_name',
+      'car_seat','egg','rental','ski','snowboard','notes','allergy_public','phone_public',
+      'form_done','form_v','consent_at','created_at','rank_optin','rank_optin_at',
+      'email','birthday','phone','allergy','allergy_text']; }
+    function legacyKeys()   { return ['email','birthday','phone','allergy','allergy_text','notes']; }
+    function privSelfKeys() { return ['birthday','country','email','phone','phone_share','allergy','allergy_text','allergy_share','notes','emergency']; }
+
+    // ---------- Profile ----------
+    match /users/{uid} {
+      allow read: if isMe(uid) || isAdmin() || (isApproved() && resource.data.approved == true);
+      allow create: if isAdmin() || (isMe(uid)
+        && request.resource.data.username_lc == request.auth.token.email.split('@')[0]
+        && newKeys().hasOnly(userSelfKeys().concat(['approved','is_admin','stage']))
+        && !newKeys().hasAny(legacyKeys())
+        && ( (request.resource.data.username_lc == 'manu' && !exists(sref()) && existsAfter(sref()))
+          || (request.resource.data.approved == false && request.resource.data.is_admin == false && regStageOk(request.resource.data.get('stage', ''))) ));
+      allow update: if isKing()
+        || (isAdmin() && !changed().hasAny(kingUserKeys()))
+        || (isMe(uid) && changed().hasOnly(userSelfKeys()) && !newKeys().hasAny(legacyKeys())
+            && request.resource.data.username_lc == resource.data.username_lc);
+      allow delete: if isMe(uid) || isAdmin();
+    }
+    // Geschützte Daten inkl. Notfallkontakt: nur die Person selbst und die Orga
+    match /private/{uid} {
+      allow read: if isMe(uid) || isAdmin();
+      allow create: if isAdmin() || (isMe(uid) && newKeys().hasOnly(privSelfKeys()));
+      allow update: if isAdmin() || (isMe(uid) && changed().hasOnly(privSelfKeys()));
+      allow delete: if isMe(uid) || isAdmin();
+    }
+    match /pegel/{uid} {
+      allow read: if isMe(uid);
+      allow create: if isMe(uid) || (isAdmin() && newKeys().hasOnly(['drink_log']));
+      allow update: if isMe(uid) || (isAdmin() && changed().hasOnly(['drink_log']));
+      allow delete: if isMe(uid) || isAdmin();
+    }
+    match /bac/{uid} {
+      allow read: if isMe(uid) || isAdmin() || ranks();
+      allow create, update: if isMe(uid) && ranks() && request.resource.data.vals is list && request.resource.data.vals.size() <= 400;
+      allow delete: if isMe(uid) || isAdmin();
+    }
+    match /avatars/{uid} {
+      allow read: if isApproved() || isMe(uid);
+      allow write: if isMe(uid) && request.resource.data.data is string && request.resource.data.data.size() < 300000;
+      allow delete: if isMe(uid) || isAdmin();
+    }
+
+    // ---------- Einstellungen, Infos, Tickets, Termine ----------
+    match /settings/main {
+      allow read: if signedIn();
+      allow create: if signedIn() && getAfter(uref(request.auth.uid)).data.is_admin == true;
+      allow update: if isKing() || (isAdmin() && !changed().hasAny(['max_participants','reg_close_ms','reopen_ms','lottery_date','pay_days']));
+    }
+    match /settings/pay {
+      allow read: if isAdmin() || (hasProfile() && me().get('stage', '') == 'offer');
+      allow write: if isKing();
+    }
+    match /settings/mail {
+      allow read: if isAdmin();
+      allow write: if isKing();
+    }
+    match /info/{id} {
+      allow read: if id in ['privacy', 'public'] || (id == 'lottery' && signedIn()) || isApproved();
+      allow write: if (id == 'public' && isKing()) || (id != 'public' && isAdmin());
+    }
+    match /tickets/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['type','username','email','status','created_at'])
+        && request.resource.data.type == 'pw' && request.resource.data.status == 'offen'
+        && request.resource.data.username is string && request.resource.data.username.size() <= 40
+        && request.resource.data.email is string && request.resource.data.email.size() <= 120;
+      allow read, update, delete: if isAdmin();
+    }
+    match /events/{id} {
+      allow read: if isAdmin() || (isApproved() && get(sref()).data.get('events_visible', false) == true);
+      allow write: if isAdmin();
+    }
+    match /posts/{id} {
+      allow read: if isAdmin() || (isApproved() && resource.data.published == true);
+      allow write: if isAdmin();
+    }
+    match /orgaNotes/{id} { allow read, write: if isAdmin(); }
+    // Orga-Aufgaben und Einkaufsliste: nur Admins
+    match /tasks/{id}    { allow read, write: if isAdmin(); }
+    match /shopping/{id} { allow read, write: if isAdmin(); }
+    match /messages/{id} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+    match /pushTokens/{uid} {
+      allow read: if isMe(uid);
+      allow create, update: if isMe(uid) && isApproved();
+      allow delete: if isMe(uid) || isAdmin();
+    }
+
+    // ---------- Kochgruppen ----------
+    match /cookDays/{day} {
+      allow read: if isApproved();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isApproved()
+        && get(/databases/$(database)/documents/cookSignups/$(request.auth.uid)).data.day_id == day
+        && changed().hasOnly(['starter','main','dessert']));
+    }
+    match /cookSignups/{uid} {
+      allow read: if isApproved();
+      allow write: if (isMe(uid) && isApproved()) || isAdmin();
+    }
+    match /sober/{day} {
+      allow read: if isApproved();
+      allow create: if isApproved() && (request.resource.data.user_id == request.auth.uid || isAdmin());
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || resource.data.user_id == request.auth.uid;
+    }
+    match /ideas/{id} {
+      allow read: if isApproved();
+      allow create: if isApproved() && request.resource.data.user_id == request.auth.uid;
+      allow delete: if isAdmin() || resource.data.user_id == request.auth.uid;
+    }
+    match /calendar/{id} {
+      allow read: if isAdmin() || (isApproved() && get(sref()).data.get('calendar_visible', true) != false);
+      allow create: if isApproved() && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.title is string && request.resource.data.title.size() <= 80
+        && request.resource.data.date is string && request.resource.data.start is string;
+      allow update: if isAdmin() || (isApproved() && resource.data.user_id == request.auth.uid
+        && request.resource.data.user_id == resource.data.user_id && request.resource.data.title.size() <= 80);
+      allow delete: if isAdmin() || resource.data.user_id == request.auth.uid;
+    }
+
+    // ---------- Fahrgemeinschaften ----------
+    match /cars/{driver} {
+      allow read: if isApproved();
+      allow write: if (isMe(driver) && isApproved()) || isAdmin();
+    }
+    match /carPassengers/{uid} {
+      allow read: if isApproved();
+      allow create, update: if (isMe(uid) && isApproved()) || isAdmin();
+      allow delete: if isMe(uid) || isAdmin() || resource.data.car_id == request.auth.uid;
+    }
+
+    // ---------- Sonstiges ----------
+    match /bring/{id} {
+      allow read: if isApproved();
+      allow create: if isApproved() && request.resource.data.user_id == request.auth.uid;
+      allow update, delete: if isAdmin() || resource.data.user_id == request.auth.uid;
+    }
+    // Gepäckliste inkl. eigener Gegenstände: nur die Person selbst
+    match /packing/{uid} {
+      allow read, write: if isMe(uid);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Getränke ----------
+    match /beer/{uid} {
+      allow read: if isMe(uid) || isAdmin() || (ranks() && resource.data.get('optin', false) == true);
+      allow delete: if isMe(uid) || isAdmin();
+      allow create: if isAdmin() || (isMe(uid) && isApproved() && nonNeg(request.resource.data)
+        && (mode() == 'order'  || (request.resource.data.order_beer_l == 0 && request.resource.data.order_weizen == 0 && request.resource.data.order_radler == 0))
+        && (mode() == 'malbun' || (request.resource.data.drunk_beer == 0 && request.resource.data.drunk_weizen == 0 && request.resource.data.drunk_radler == 0)));
+      allow update: if isAdmin() || (isMe(uid) && isApproved() && nonNeg(request.resource.data)
+        && (mode() == 'order'  || !changed().hasAny(['order_beer_l','order_weizen','order_radler']))
+        && (mode() == 'malbun' || !changed().hasAny(['drunk_beer','drunk_weizen','drunk_radler','days'])));
+    }
+    match /korn/{uid} {
+      allow read: if isApproved();
+      allow write: if (isMe(uid) && isApproved()) || isAdmin();
+    }
+
+    // ---------- Standorte ----------
+    match /locations/{uid} {
+      allow read: if isApproved();
+      allow create, update: if isMe(uid) && isApproved()
+        && request.resource.data.lat is number && request.resource.data.lng is number;
+      allow delete: if isMe(uid) || isAdmin();
+    }
+
+    // ---------- Kassenbelege ----------
+    match /receipts/{id} {
+      allow read: if isAdmin() || resource.data.user_id == request.auth.uid;
+      allow create: if isApproved() && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.status == 'offen' && request.resource.data.amount is number && request.resource.data.amount > 0;
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (resource.data.user_id == request.auth.uid && resource.data.status == 'offen');
+    }
+    match /receiptImages/{id} {
+      allow read: if isAdmin() || resource.data.user_id == request.auth.uid;
+      allow create: if isApproved() && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.data is string && request.resource.data.data.size() < 900000;
+      allow delete: if isAdmin() || resource.data.user_id == request.auth.uid;
+    }
+
+    // ---------- Finanzen: nur Orga ----------
+    match /finExpenses/{id} { allow read, write: if isAdmin(); }
+    match /finPayments/{id} { allow read, write: if isAdmin(); }
+  }
+}
